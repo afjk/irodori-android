@@ -57,13 +57,6 @@ public final class MainActivity extends Activity {
     private static final String[] PRESETS = {"標準", "声 A", "声 B", "声 C"};
     private static final String[] VOICES = {"none", "a", "b", "c"};
     private static final String[] VOICE_FILES = {"preset-1.voice.gguf", "preset-19.voice.gguf", "preset-73.voice.gguf"};
-    private static final String[] EXTRA_PRESET_NAMES = {
-            "親しみやすい男性", "明るい女性", "遊び心のある女性",
-            "温かい女性", "明るい男性"};
-    private static final String[] EXTRA_PRESET_FILES = {
-            "preset-calm-man.voice.gguf", "preset-bright-woman.voice.gguf",
-            "preset-playful-woman.voice.gguf", "preset-warm-woman.voice.gguf",
-            "preset-bright-man.voice.gguf"};
     private static final int INK = 0xff163332;
     private static final int TEAL = 0xff00645d;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -180,6 +173,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettings(boolean show) {
+        if (!show && recording) recording = false;
         mainPage.setVisibility(show ? View.GONE : View.VISIBLE);
         settingsPage.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
@@ -525,6 +519,7 @@ public final class MainActivity extends Activity {
                             "録音済み（%.0f 秒）。名前を入れて声ファイルを作成してください", seconds));
                     createVoiceButton.setEnabled(true);
                 } else if (seconds > 0) {
+                    if (recordingFile != null) recordingFile.delete();
                     recordStatus.setText("録音が短すぎます。もう少し長く読み上げてください");
                 }
             });
@@ -543,7 +538,8 @@ public final class MainActivity extends Activity {
         String name = cloneName.getText().toString().trim()
                 .replaceAll("[^\\p{L}\\p{N}._-]", "_");
         if (name.isEmpty()) name = "clone-voice";
-        File destination = new File(voicesDir(), name + ".voice.gguf");
+        File destination = uniqueVoiceFile(name + ".voice.gguf");
+        File temporary = new File(voicesDir(), ".clone-" + System.nanoTime() + ".part");
         createVoiceButton.setEnabled(false);
         recordStatus.setText("声ファイルを作成中…");
         executor.execute(() -> {
@@ -551,7 +547,7 @@ public final class MainActivity extends Activity {
                 Process process = new ProcessBuilder(
                         new File(getApplicationInfo().nativeLibraryDir, "libirodori.so").getPath(),
                         "voice", "--model", model().getPath(),
-                        recordingFile.getPath(), destination.getPath())
+                        recordingFile.getPath(), temporary.getPath())
                         .redirectErrorStream(true).start();
                 StringBuilder log = new StringBuilder();
                 try (BufferedReader reader = new BufferedReader(
@@ -559,9 +555,15 @@ public final class MainActivity extends Activity {
                     for (String line; (line = reader.readLine()) != null;) log.append(line).append('\n');
                 }
                 int code = process.waitFor();
-                if (code != 0 || !destination.exists() || destination.length() == 0) {
+                if (code != 0 || !isVoiceFile(temporary)) {
+                    temporary.delete();
                     throw new IOException("エンジンが終了コード " + code + " で終わりました");
                 }
+                if (!temporary.renameTo(destination)) {
+                    temporary.delete();
+                    throw new IOException("声ファイルを保存できません");
+                }
+                recordingFile.delete();
                 setWorkerDirty();
                 runOnUiThread(() -> {
                     if (closed) return;
@@ -789,12 +791,6 @@ public final class MainActivity extends Activity {
             names.add(displayNameFor(VOICES[i], PRESETS[i]));
             ids.add(VOICES[i]);
         }
-        for (int i = 0; i < EXTRA_PRESET_FILES.length; i++) {
-            String id = "preset:" + EXTRA_PRESET_FILES[i];
-            if (hidden.contains(id)) continue;
-            names.add(displayNameFor(id, EXTRA_PRESET_NAMES[i]));
-            ids.add(id);
-        }
         File[] files = voicesDir().listFiles((dir, name) -> name.endsWith(".voice.gguf"));
         if (files != null) {
             Arrays.sort(files);
@@ -856,12 +852,89 @@ public final class MainActivity extends Activity {
 
     private boolean isVoiceFile(File file) {
         if (file.length() < 16 || file.length() > 64L * 1024 * 1024) return false;
-        try (InputStream source = new FileInputStream(file)) {
+        try (java.io.DataInputStream source = new java.io.DataInputStream(
+                new BufferedInputStream(new FileInputStream(file)))) {
             byte[] magic = new byte[4];
-            return source.read(magic) == 4
-                    && magic[0] == 'G' && magic[1] == 'G' && magic[2] == 'U' && magic[3] == 'F';
-        } catch (IOException error) {
+            source.readFully(magic);
+            if (magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F') return false;
+            readIntLE(source);  // version
+            long tensors = readLongLE(source);
+            long entries = readLongLE(source);
+            if (tensors < 1 || tensors > 64 || entries < 0 || entries > 256) return false;
+            boolean architecture = false;
+            for (long i = 0; i < entries; i++) {
+                String key = readStringLE(source);
+                int type = readIntLE(source);
+                Object value = readValueLE(source, type);
+                if (key.equals("general.architecture")) {
+                    architecture = "irodori-tts-voice".equals(value);
+                }
+            }
+            if (!architecture) return false;
+            for (long i = 0; i < tensors; i++) {
+                String name = readStringLE(source);
+                int dims = readIntLE(source);
+                if (dims < 0 || dims > 4) return false;
+                long[] shape = new long[dims];
+                for (int d = 0; d < dims; d++) shape[d] = readLongLE(source);
+                int type = readIntLE(source);
+                readLongLE(source);  // offset
+                if (name.equals("latent")) {
+                    return dims == 2 && shape[0] == 32 && shape[1] >= 1 && shape[1] <= 3000
+                            && type == 0;
+                }
+            }
             return false;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private int readIntLE(java.io.DataInputStream source) throws IOException {
+        return Integer.reverseBytes(source.readInt());
+    }
+
+    private long readLongLE(java.io.DataInputStream source) throws IOException {
+        return Long.reverseBytes(source.readLong());
+    }
+
+    private String readStringLE(java.io.DataInputStream source) throws IOException {
+        long length = readLongLE(source);
+        if (length < 0 || length > 65536) throw new IOException("文字列が長すぎます");
+        byte[] bytes = new byte[(int) length];
+        source.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private Object readValueLE(java.io.DataInputStream source, int type) throws IOException {
+        switch (type) {
+            case 0: case 1: case 7: return source.readByte();
+            case 2: case 3: return Short.reverseBytes(source.readShort());
+            case 4: case 5: return readIntLE(source);
+            case 6: return Float.intBitsToFloat(readIntLE(source));
+            case 8: return readStringLE(source);
+            case 9: {
+                int elementType = readIntLE(source);
+                long count = readLongLE(source);
+                if (count < 0 || count > 65536) throw new IOException("配列が長すぎます");
+                Object last = null;
+                for (long i = 0; i < count; i++) last = readValueLE(source, elementType);
+                return last;
+            }
+            case 10: case 11: return readLongLE(source);
+            case 12: return Double.longBitsToDouble(readLongLE(source));
+            default: throw new IOException("未知の型です");
+        }
+    }
+
+    private File uniqueVoiceFile(String name) {
+        File destination = new File(voicesDir(), name);
+        if (!destination.exists()) return destination;
+        String base = name.endsWith(".voice.gguf")
+                ? name.substring(0, name.length() - ".voice.gguf".length()) : name;
+        for (int i = 2; ; i++) {
+            destination = new File(voicesDir(), base + "-" + i + ".voice.gguf");
+            if (!destination.exists()) return destination;
         }
     }
 
@@ -889,9 +962,9 @@ public final class MainActivity extends Activity {
                         name = name + ".voice.gguf";
                     }
                     name = name.replaceAll("[^\\p{L}\\p{N}._-]", "_");
-                    File destination = new File(voicesDir(), name);
+                    File temporary = new File(voicesDir(), ".import-" + System.nanoTime() + ".part");
                     try (InputStream source = getContentResolver().openInputStream(uri);
-                         OutputStream output = new BufferedOutputStream(new FileOutputStream(destination))) {
+                         OutputStream output = new BufferedOutputStream(new FileOutputStream(temporary))) {
                         if (source == null) throw new IOException("ファイルを開けません");
                         byte[] buffer = new byte[65536];
                         long size = 0;
@@ -902,9 +975,14 @@ public final class MainActivity extends Activity {
                         }
                         if (size == 0) throw new IOException("声ファイルが空です");
                     }
-                    if (!isVoiceFile(destination)) {
-                        destination.delete();
-                        throw new IOException("声ファイルの形式が正しくありません（GGUFではありません）");
+                    if (!isVoiceFile(temporary)) {
+                        temporary.delete();
+                        throw new IOException("このモデルで使える声ファイルではありません");
+                    }
+                    File destination = uniqueVoiceFile(name);
+                    if (!temporary.renameTo(destination)) {
+                        temporary.delete();
+                        throw new IOException("声ファイルを保存できません");
                     }
                     imported++;
                 } catch (Exception error) {
@@ -990,6 +1068,23 @@ public final class MainActivity extends Activity {
     }
 
     private void connect() throws Exception {
+        try {
+            connect(true);
+        } catch (Exception error) {
+            // A registered voice the engine cannot load must not take the other voices down with it.
+            if (worker != null) {
+                worker.destroy();
+                worker = null;
+            }
+            workerDirty = true;
+            connect(false);
+            runOnUiThread(() -> {
+                if (!closed) status.setText("使えない声ファイルがあったため、登録した声を除いて起動しました");
+            });
+        }
+    }
+
+    private void connect(boolean includeCustomVoices) throws Exception {
         if (worker != null && worker.isAlive() && !workerDirty) return;
         if (worker != null) {
             worker.destroy();
@@ -1010,17 +1105,8 @@ public final class MainActivity extends Activity {
             args.add("--add-voice");
             args.add(VOICES[i + 1] + "=" + file.getPath());
         }
-        for (String name : EXTRA_PRESET_FILES) {
-            File file = new File(getFilesDir(), name);
-            try (InputStream source = getAssets().open(name);
-                 OutputStream destination = new FileOutputStream(file)) {
-                byte[] buffer = new byte[8192];
-                for (int count; (count = source.read(buffer)) != -1;) destination.write(buffer, 0, count);
-            }
-            args.add("--add-voice");
-            args.add("preset:" + name + "=" + file.getPath());
-        }
-        File[] custom = voicesDir().listFiles((dir, name) -> name.endsWith(".voice.gguf"));
+        File[] custom = includeCustomVoices
+                ? voicesDir().listFiles((dir, name) -> name.endsWith(".voice.gguf")) : null;
         if (custom != null) {
             Arrays.sort(custom);
             for (File file : custom) {

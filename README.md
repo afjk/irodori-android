@@ -52,4 +52,3 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
 - アプリと Android 向けパッチは [Apache License 2.0](LICENSE) です。エンジンは [nyosegawa/irodori-cpu のコミット `635b93f`](https://github.com/nyosegawa/irodori-cpu/commit/635b93f7f54b7ddad1361ac21e20e09f9d63fd10) をベースにしています。パッチには ARM64 NEON／SDOT、Android 向けのオフラインビルド、カーネル検証とベンチマークが含まれます。
 - モデルは **Aratako/Irodori-TTS-v5-Small-MF** です。ライセンスと利用上の条件は [モデルカード](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF#license--ethical-restrictions) を参照してください。GGUF は [speech.cpp の配布用変換](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md) です。
 - 声 A・B・C はモデルが生成した別々の音声を参照にしたプリセットです。録音した実在の人物の音声は使っていません。
-- 追加プリセット5種（親しみやすい男性／明るい女性／遊び心のある女性／温かい女性／明るい男性、`assets/preset-*.voice.gguf`）は、音声合成サービスで生成した架空の声の読み上げ音声を参照に、irodori-cpu の `voice` 機能で作成したものです。実在の人物の録音は使っていません。生成元サービスの利用条件に触れる場合は、この5種を外してください。
