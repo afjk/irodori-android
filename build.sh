@@ -58,7 +58,7 @@ set --
 if [ "$mode" = debug ]; then
     set -- --debug-mode
 fi
-"$tools/aapt" package -f "$@" -M AndroidManifest.xml -I "$platform" -A assets -F "$package/base.apk"
+"$tools/aapt" package -f "$@" -M AndroidManifest.xml -I "$platform" -S res -A assets -F "$package/base.apk"
 cp "$package/dex/classes.dex" "$package/staging/"
 engine="$package/staging/lib/arm64-v8a/libirodori.so"
 cp "$native/irodori-cpu" "$engine"
