@@ -88,6 +88,7 @@ public final class MainActivity extends Activity {
     private Button recordButton, createVoiceButton;
     private TextView recordStatus;
     private volatile boolean recording;
+    private volatile boolean discardRecording;
     private Thread recordThread;
     private File recordingFile;
     private SharedPreferences prefs;
@@ -173,7 +174,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettings(boolean show) {
-        if (!show && recording) recording = false;
+        if (!show && recording) { discardRecording = true; recording = false; }
         mainPage.setVisibility(show ? View.GONE : View.VISIBLE);
         settingsPage.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
@@ -461,6 +462,7 @@ public final class MainActivity extends Activity {
     }
 
     private void toggleRecording() {
+        if (recordThread != null && recordThread.isAlive() && !recording) return;
         if (recording) {
             recording = false;
             return;
@@ -512,9 +514,15 @@ public final class MainActivity extends Activity {
             recorder.release();
             recording = false;
             double seconds = samples / 48000.0;
+            boolean discard = discardRecording;
+            discardRecording = false;
+            if (discard && recordingFile != null) recordingFile.delete();
             runOnUiThread(() -> {
                 recordButton.setText("録音を開始");
-                if (seconds >= 5) {
+                if (discard) {
+                    recordStatus.setText("未録音");
+                    createVoiceButton.setEnabled(false);
+                } else if (seconds >= 5) {
                     recordStatus.setText(String.format(Locale.JAPAN,
                             "録音済み（%.0f 秒）。名前を入れて声ファイルを作成してください", seconds));
                     createVoiceButton.setEnabled(true);
@@ -538,8 +546,8 @@ public final class MainActivity extends Activity {
         String name = cloneName.getText().toString().trim()
                 .replaceAll("[^\\p{L}\\p{N}._-]", "_");
         if (name.isEmpty()) name = "clone-voice";
-        File destination = uniqueVoiceFile(name + ".voice.gguf");
         File temporary = new File(voicesDir(), ".clone-" + System.nanoTime() + ".part");
+        String voiceName = name;
         createVoiceButton.setEnabled(false);
         recordStatus.setText("声ファイルを作成中…");
         executor.execute(() -> {
@@ -559,6 +567,7 @@ public final class MainActivity extends Activity {
                     temporary.delete();
                     throw new IOException("エンジンが終了コード " + code + " で終わりました");
                 }
+                File destination = uniqueVoiceFile(voiceName + ".voice.gguf");
                 if (!temporary.renameTo(destination)) {
                     temporary.delete();
                     throw new IOException("声ファイルを保存できません");
@@ -1069,22 +1078,58 @@ public final class MainActivity extends Activity {
 
     private void connect() throws Exception {
         try {
-            connect(true);
+            connect(new java.util.HashSet<>());
+            return;
         } catch (Exception error) {
-            // A registered voice the engine cannot load must not take the other voices down with it.
-            if (worker != null) {
-                worker.destroy();
-                worker = null;
+            stopWorker();
+            File[] custom = voicesDir().listFiles((dir, name) -> name.endsWith(".voice.gguf"));
+            if (custom == null || custom.length == 0) throw error;
+            Arrays.sort(custom);
+            // A registered voice the engine cannot load must not take the other voices
+            // down with it. Put back each voice the engine accepts, one at a time, so
+            // only the unusable voices stay excluded.
+            java.util.Set<String> included = new java.util.HashSet<>();
+            for (File file : custom) {
+                java.util.Set<String> trialIncluded = new java.util.HashSet<>(included);
+                trialIncluded.add(file.getName());
+                java.util.Set<String> excluded = new java.util.HashSet<>();
+                for (File other : custom) {
+                    if (!trialIncluded.contains(other.getName())) excluded.add(other.getName());
+                }
+                try {
+                    stopWorker();
+                    connect(excluded);
+                    included = trialIncluded;
+                } catch (Exception retryError) {
+                    stopWorker();
+                }
             }
-            workerDirty = true;
-            connect(false);
-            runOnUiThread(() -> {
-                if (!closed) status.setText("使えない声ファイルがあったため、登録した声を除いて起動しました");
-            });
+            java.util.Set<String> excluded = new java.util.HashSet<>();
+            for (File file : custom) {
+                if (!included.contains(file.getName())) excluded.add(file.getName());
+            }
+            connect(excluded);
+            if (!excluded.isEmpty()) {
+                java.util.List<String> names = new ArrayList<>(excluded);
+                java.util.Collections.sort(names);
+                String joined = String.join("、", names);
+                runOnUiThread(() -> {
+                    if (!closed) status.setText(
+                            "使えない声ファイル（" + joined + "）を除いて起動しました");
+                });
+            }
         }
     }
 
-    private void connect(boolean includeCustomVoices) throws Exception {
+    private void stopWorker() {
+        if (worker != null) {
+            worker.destroy();
+            worker = null;
+        }
+        workerDirty = true;
+    }
+
+    private void connect(java.util.Set<String> excludedVoices) throws Exception {
         if (worker != null && worker.isAlive() && !workerDirty) return;
         if (worker != null) {
             worker.destroy();
@@ -1105,11 +1150,11 @@ public final class MainActivity extends Activity {
             args.add("--add-voice");
             args.add(VOICES[i + 1] + "=" + file.getPath());
         }
-        File[] custom = includeCustomVoices
-                ? voicesDir().listFiles((dir, name) -> name.endsWith(".voice.gguf")) : null;
+        File[] custom = voicesDir().listFiles((dir, name) -> name.endsWith(".voice.gguf"));
         if (custom != null) {
             Arrays.sort(custom);
             for (File file : custom) {
+                if (excludedVoices.contains(file.getName())) continue;
                 if (!isVoiceFile(file)) continue;
                 args.add("--add-voice");
                 args.add("custom:" + file.getName() + "=" + file.getPath());
