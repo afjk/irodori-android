@@ -1,0 +1,11 @@
+/build/
+/dist/
+/.signing/
+*.keystore
+*.p12
+*.jks
+*.apk
+*.idsig
+*.gguf
+!assets/*.voice.gguf
+.DS_Store
