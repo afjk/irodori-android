@@ -746,11 +746,13 @@ public final class MainActivity extends Activity {
             settingsStatus.setText("https:// で始まるモデルURLを入力してください");
             return;
         }
-        prefs.edit().putString("model_url_" + modelIndex(), url).apply();
+        int index = modelIndex();
+        prefs.edit().putString("model_url_" + index, url).apply();
         downloadModel.setEnabled(false);
         importModel.setEnabled(false);
+        modelChoice.setEnabled(false);
         executor.execute(() -> {
-            File temporary = new File(getFilesDir(), modelName() + ".part");
+            File temporary = new File(getFilesDir(), MODEL_FILES[index] + ".part");
             try {
                 java.net.HttpURLConnection connection =
                         (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
@@ -767,13 +769,13 @@ public final class MainActivity extends Activity {
                     for (int count; (count = source.read(buffer)) != -1;) {
                         if (closed) throw new InterruptedIOException();
                         size += count;
-                        if (size > modelBytes()) throw new IOException("モデルのサイズが一致しません");
+                        if (size > MODEL_SIZES[index]) throw new IOException("モデルのサイズが一致しません");
                         digest.update(buffer, 0, count);
                         destination.write(buffer, 0, count);
-                        showModelProgress(size, modelBytes());
+                        showModelProgress(size, MODEL_SIZES[index]);
                     }
                 }
-                verifyAndInstallModel(temporary, size, digest);
+                verifyAndInstallModel(temporary, size, digest, index);
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (closed) return;
@@ -781,6 +783,7 @@ public final class MainActivity extends Activity {
                     modelProgress.setVisibility(View.GONE);
                     downloadModel.setEnabled(true);
                     importModel.setEnabled(true);
+                    modelChoice.setEnabled(true);
                     updateModelStatus();
                 });
             } finally {
@@ -789,23 +792,25 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void verifyAndInstallModel(File temporary, long size, MessageDigest digest)
+    private void verifyAndInstallModel(File temporary, long size, MessageDigest digest, int index)
             throws Exception {
         StringBuilder hash = new StringBuilder();
         for (byte b : digest.digest()) {
             hash.append(Character.forDigit((b & 0xff) >> 4, 16));
             hash.append(Character.forDigit(b & 0xf, 16));
         }
-        if (size != modelBytes() || !modelSha256().contentEquals(hash)) {
+        if (size != MODEL_SIZES[index] || !MODEL_HASHES[index].contentEquals(hash)) {
             throw new IOException("指定の Irodori Q8_0 モデルではありません");
         }
-        if (!temporary.renameTo(model())) throw new IOException("モデルを保存できません");
+        if (!temporary.renameTo(new File(getFilesDir(), MODEL_FILES[index])))
+            throw new IOException("モデルを保存できません");
         runOnUiThread(() -> {
             if (closed) return;
             setWorkerDirty();
             modelProgress.setVisibility(View.GONE);
             downloadModel.setEnabled(true);
             importModel.setEnabled(true);
+            modelChoice.setEnabled(true);
             settingsStatus.setText("モデルを登録しました");
             updateModelStatus();
             warmUp();
@@ -1144,12 +1149,14 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request != 1 || data.getData() == null) return;
+        int index = modelIndex();
         importModel.setEnabled(false);
         downloadModel.setEnabled(false);
+        modelChoice.setEnabled(false);
         settingsStatus.setText("モデルを取り込み中…");
-        showModelProgress(0, modelBytes());
+        showModelProgress(0, MODEL_SIZES[index]);
         executor.execute(() -> {
-            File temporary = new File(getFilesDir(), modelName() + ".part");
+            File temporary = new File(getFilesDir(), MODEL_FILES[index] + ".part");
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long size = 0;
@@ -1160,18 +1167,19 @@ public final class MainActivity extends Activity {
                     for (int count; (count = source.read(buffer)) != -1;) {
                         if (closed) throw new InterruptedIOException();
                         size += count;
-                        if (size > modelBytes()) throw new IOException("モデルのサイズが一致しません");
+                        if (size > MODEL_SIZES[index]) throw new IOException("モデルのサイズが一致しません");
                         digest.update(buffer, 0, count);
                         destination.write(buffer, 0, count);
-                        showModelProgress(size, modelBytes());
+                        showModelProgress(size, MODEL_SIZES[index]);
                     }
                 }
-                verifyAndInstallModel(temporary, size, digest);
+                verifyAndInstallModel(temporary, size, digest, index);
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (closed) return;
                     importModel.setEnabled(true);
                     downloadModel.setEnabled(true);
+                    modelChoice.setEnabled(true);
                     modelProgress.setVisibility(View.GONE);
                     settingsStatus.setText("モデルの取り込みに失敗しました。 " + error.getMessage());
                     updateModelStatus();
@@ -1185,6 +1193,7 @@ public final class MainActivity extends Activity {
     private void warmUp() {
         busy = true;
         speak.setEnabled(false);
+        modelChoice.setEnabled(false);
         status.setText("モデルを読み込み中…");
         executor.execute(() -> {
             try {
@@ -1193,6 +1202,7 @@ public final class MainActivity extends Activity {
                     if (closed) return;
                     busy = false;
                     speak.setEnabled(true);
+                    modelChoice.setEnabled(true);
                     status.setText("読み上げできます");
                 });
             } catch (Exception error) {
@@ -1325,8 +1335,11 @@ public final class MainActivity extends Activity {
         boolean keepTailValue = keepTail.isChecked();
         releasePlayer();
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(), 0);
+        boolean pdd = modelIsPdd();
+        String decoderKey = prefs.getString("decoder", "original");
         busy = true;
         speak.setEnabled(false);
+        modelChoice.setEnabled(false);
         status.setText("音声を生成中…");
         timing.setText("生成時間  —\n音声の長さ  —");
         executor.execute(() -> {
@@ -1338,8 +1351,8 @@ public final class MainActivity extends Activity {
                         .put("language", languageText).put("keep_tail", keepTailValue);
                 if (!instructionText.isEmpty()) request.put("instructions", instructionText);
                 if (useSeed) request.put("seed", seedValueInt);
-                if (useSteps && !modelIsPdd()) request.put("steps", stepsValueInt);
-                if (modelIsPdd()) request.put("codec_decoder", prefs.getString("decoder", "original"));
+                if (useSteps && !pdd) request.put("steps", stepsValueInt);
+                if (pdd) request.put("codec_decoder", decoderKey);
                 if (useSpeed) request.put("speed", speedValueDouble);
                 if (useDuration) request.put("duration_scale", durationValueDouble);
                 long start = SystemClock.elapsedRealtime();
@@ -1403,6 +1416,7 @@ public final class MainActivity extends Activity {
             if (closed) return;
             busy = false;
             speak.setEnabled(model().length() == modelBytes());
+            modelChoice.setEnabled(true);
             status.setText("処理に失敗しました。 " + error.getMessage());
         });
     }
@@ -1444,6 +1458,7 @@ public final class MainActivity extends Activity {
                 stop.setEnabled(true);
                 busy = false;
                 speak.setEnabled(true);
+                modelChoice.setEnabled(true);
                 media.start();
             });
             player.setOnCompletionListener(media -> finishPlayback("再生が完了しました"));
@@ -1461,6 +1476,7 @@ public final class MainActivity extends Activity {
         releasePlayer();
         busy = false;
         speak.setEnabled(model().length() == modelBytes());
+        modelChoice.setEnabled(true);
         status.setText(message);
     }
 

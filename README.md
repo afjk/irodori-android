@@ -29,7 +29,7 @@
 3. アプリの設定ページで「モデルファイルを選択」から GGUF を取り込むか、モデル（MF／PDD-4step／PDD-2step／v5-Small）を選んでURLから直接ダウンロードし、「読み上げできます」と表示されるまで待ちます。
 4. 文章を入力し、声質を選んで「読み上げる」を押します。
 
-プレビュー版は **Android 9 以上の ARM64 端末**を対象としています。実機検証環境は **Sony Xperia SOG02（Android 12）** です。モデルは APK と別配布です。ダウンロードした GGUF とアプリ内のコピーを両方置く場合は、合計約 3.3 GB の空き容量が必要です。取り込み時にモデルのサイズと SHA-256 を検証します。
+プレビュー版は **Android 9 以上の ARM64 端末**を対象としています。実機検証環境は **Sony Xperia SOG02（Android 12）** です。モデルは APK と別配布です。モデルは1つあたり約1.65〜1.76 GBで、複数モデルを保持する場合はその合計が必要です。ファイル選択で取り込む場合は、ダウンロードした GGUF とアプリ内のコピーを両方置くあいだ、対象モデルの約2倍の空き容量が必要です。取り込み時にモデルのサイズと SHA-256 を検証します。
 
 動作報告には端末名、Android バージョン、アプリのバージョンを添えてください。 [Issues](https://github.com/afjk/irodori-android/issues)
 
@@ -45,10 +45,10 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
 ./build.sh
 ```
 
-`dist/irodori-android-debug-arm64.apk` が生成されます。初回ビルドで上流のコミットを取得し、（Android用パッチは不要になりました） NDK でエンジンを組み込みます。ビルドに GGUF モデルは不要です。配布用 APK を署名する場合は、配布鍵の `IRODORI_KEYSTORE`、保護したパスワードファイルの `IRODORI_KEYSTORE_PASSWORD_FILE`、必要に応じて `IRODORI_KEY_ALIAS` を設定し、`./build.sh release` を実行します。
+`dist/irodori-android-debug-arm64.apk` が生成されます。初回ビルドで上流のコミットを取得し、NDK でエンジンを組み込みます（Android向けパッチは不要になりました）。ビルドに GGUF モデルは不要です。配布用 APK を署名する場合は、配布鍵の `IRODORI_KEYSTORE`、保護したパスワードファイルの `IRODORI_KEYSTORE_PASSWORD_FILE`、必要に応じて `IRODORI_KEY_ALIAS` を設定し、`./build.sh release` を実行します。
 
 ## クレジットとライセンス
 
-- アプリと Android 向けパッチは [Apache License 2.0](LICENSE) です。エンジンは [nyosegawa/irodori-cpu のコミット `635b93f`](https://github.com/nyosegawa/irodori-cpu/commit/635b93f7f54b7ddad1361ac21e20e09f9d63fd10) をベースにしています。パッチには ARM64 NEON／SDOT、Android 向けのオフラインビルド、カーネル検証とベンチマークが含まれます。
+- アプリは [Apache License 2.0](LICENSE) です。エンジンは [nyosegawa/irodori-cpu のコミット `76a4b65`](https://github.com/nyosegawa/irodori-cpu/commit/76a4b6505d38878f9ba7428b16a991ce5d1f4204)（「Release 0.2.0」コミット。まだタグ／リリースにはなっていません）をベースにしています。ARM64 NEON／SDOT などの Android 向け対応はエンジン本体に入っており、アプリ側のパッチはありません。
 - モデルは MF／PDD-4step／PDD-2step／v5-Small から選べます（いずれも Q8_0 GGUF、サイズと SHA-256 を検証）。PDD はステップ数固定のため、ステップ指定は送りません。ライセンスと利用上の条件は [モデルカード](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF#license--ethical-restrictions) を参照してください。GGUF は [speech.cpp の配布用変換](https://github.com/nyosegawa/speech.cpp/blob/main/docs/models/irodori-tts.md) です。
 - 声 A・B・C はモデルが生成した別々の音声を参照にしたプリセットです。録音した実在の人物の音声は使っていません。
