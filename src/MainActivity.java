@@ -51,9 +51,51 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final String MODEL = "Irodori-TTS-1.3B-MF-v5-Q8_0.gguf";
-    private static final long MODEL_BYTES = 1647491296L;
-    private static final String MODEL_SHA256 = "4f490910588f6ca63165a397c822f7435d438830bbcbb68b36682c96b163d507";
+    private static final String[] MODEL_NAMES = {
+            "MF（標準・速い）", "PDD-4step（最速級）", "PDD-2step（最速・長文は崩れやすい）",
+            "v5-Small（品質）"};
+    private static final String[] MODEL_FILES = {
+            "Irodori-TTS-1.3B-MF-v5-Q8_0.gguf",
+            "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf",
+            "Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf",
+            "Irodori-TTS-1.3B-v5-Q8_0.gguf"};
+    private static final long[] MODEL_SIZES = {
+            1647491296L, 1759757216L, 1759669920L, 1658369632L};
+    private static final String[] MODEL_HASHES = {
+            "4f490910588f6ca63165a397c822f7435d438830bbcbb68b36682c96b163d507",
+            "33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d",
+            "de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976",
+            "b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7"};
+    private static final String[] MODEL_URLS = {
+            "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF/resolve/"
+                    + "6b7f6db8ff613a2c176af66abca74abef3164246/Irodori-TTS-1.3B-MF-v5-Q8_0.gguf",
+            "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF/resolve/"
+                    + "555e378bc9b97d75ea17888bfc2c03dcd256d479/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf",
+            "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/"
+                    + "e74afc94f947742e59ffbbcd85f5ce6c851b72a5/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf",
+            "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF/resolve/"
+                    + "2ee8d8a2446038ea34ef09d55f5c0ad51251af33/Irodori-TTS-1.3B-v5-Q8_0.gguf"};
+    private int modelIndex() {
+        int index = prefs.getInt("model_index", 0);
+        return index >= 0 && index < MODEL_FILES.length ? index : 0;
+    }
+    private String modelName() { return MODEL_FILES[modelIndex()]; }
+    private long modelBytes() { return MODEL_SIZES[modelIndex()]; }
+    private String modelSha256() { return MODEL_HASHES[modelIndex()]; }
+    private boolean modelIsPdd() { return modelIndex() == 1 || modelIndex() == 2; }
+
+    private String modelUrlFor(int index) {
+        String saved = prefs.getString("model_url_" + index, null);
+        if (saved != null) return saved;
+        String legacy = prefs.getString("model_url", null);
+        if (legacy != null) {
+            for (String known : MODEL_URLS) {
+                if (known.equals(legacy)) return MODEL_URLS[index];
+            }
+            if (index == 0) return legacy;
+        }
+        return MODEL_URLS[index];
+    }
     private static final String[] PRESETS = {"標準", "声 A", "声 B", "声 C"};
     private static final String[] VOICES = {"none", "a", "b", "c"};
     private static final String[] VOICE_FILES = {"preset-1.voice.gguf", "preset-19.voice.gguf", "preset-73.voice.gguf"};
@@ -76,8 +118,8 @@ public final class MainActivity extends Activity {
     private SeekBar seedBar, stepsBar, speedBar, durationBar;
     private CheckBox seedRandom, stepsDefault, speedDefault, durationDefault;
     private TextView seedValue, stepsValue, speedValue, durationValue;
-    private Spinner threads, precision, language;
-    private Switch keepTail;
+    private Spinner threads, precision, language, decoder, modelChoice;
+    private Switch keepTail, showDetailLog;
     private LinearLayout mainPage, settingsPage, voiceList;
     private TextView modelStatus;
     private TextView settingsStatus, modelShortcut;
@@ -93,6 +135,7 @@ public final class MainActivity extends Activity {
     private File recordingFile;
     private SharedPreferences prefs;
     private volatile boolean workerDirty = true;
+    private boolean busy;
     private Button speak, stop, importModel, importVoice, reflectSettings;
     private TextView status, timing;
     private MediaPlayer player;
@@ -140,11 +183,11 @@ public final class MainActivity extends Activity {
         buildSettingsPage();
         refreshVoices();
         content.requestFocus();
-        if (model().length() == MODEL_BYTES) {
+        if (model().length() == modelBytes()) {
             warmUp();
         } else {
             speak.setEnabled(false);
-            status.setText("設定ページで約1.65 GBの Irodori Q8_0 モデルを選択してください");
+            status.setText("設定ページでモデルを登録してください");
         }
         updateModelStatus();
         String crash = prefs.getString("last_crash", null);
@@ -171,6 +214,14 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (reflectSettings != null) reflectSettings.setVisibility(View.VISIBLE);
         });
+    }
+
+    @Override public void onBackPressed() {
+        if (settingsPage != null && settingsPage.getVisibility() == View.VISIBLE) {
+            showSettings(false);
+        } else {
+            super.onBackPressed();
+        }
     }
 
     private void showSettings(boolean show) {
@@ -415,6 +466,24 @@ public final class MainActivity extends Activity {
         settingsStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         addTo(settingsPage, settingsStatus, 14);
         addTo(settingsPage, label("モデル", 17), 22);
+        modelChoice = new Spinner(this);
+        modelChoice.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, MODEL_NAMES));
+        modelChoice.setMinimumHeight(dp(48));
+        modelChoice.setSelection(modelIndex());
+        modelChoice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,
+                    View view, int position, long id) {
+                if (position != modelIndex()) {
+                    prefs.edit().putInt("model_index", position).apply();
+                    modelUrl.setText(modelUrlFor(position));
+                    setWorkerDirty();
+                    updateModelStatus();
+                }
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        addTo(settingsPage, modelChoice, 6);
         modelStatus = label("", 15);
         addTo(settingsPage, modelStatus, 6);
         modelProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -424,9 +493,7 @@ public final class MainActivity extends Activity {
         addTo(settingsPage, label("モデルURL（GitHub Releases等）", 15), 14);
         modelUrl = new EditText(this);
         modelUrl.setTextColor(INK);
-        modelUrl.setText(prefs.getString("model_url",
-                "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF/resolve/"
-                + "6b7f6db8ff613a2c176af66abca74abef3164246/Irodori-TTS-1.3B-MF-v5-Q8_0.gguf"));
+        modelUrl.setText(modelUrlFor(modelIndex()));
         modelUrl.setTextSize(13);
         modelUrl.setPadding(dp(14), dp(10), dp(14), dp(10));
         modelUrl.setBackground(surface(Color.WHITE));
@@ -459,6 +526,36 @@ public final class MainActivity extends Activity {
         addTo(settingsPage, label("計算精度（precision、変更時は再起動）", 15), 12);
         precision = optionSpinner(settingsPage,
                 new String[] {"int8", "bf16", "f32"}, "precision", "int8");
+        addTo(settingsPage, label("デコーダー（codec_decoder、PDDモデルのみ）", 15), 12);
+        decoder = new Spinner(this);
+        String[] decoderNames = {"標準", "蒸留 w768（速い・音質ほぼ同じ）", "蒸留 w384（最速・音質やや低下）"};
+        String[] decoderKeys = {"original", "w768-48k", "w384-48k"};
+        decoder.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, decoderNames));
+        decoder.setMinimumHeight(dp(48));
+        String decoderPref = prefs.getString("decoder", "original");
+        if ("w768".equals(decoderPref)) decoderPref = "w768-48k";
+        if ("w384".equals(decoderPref)) decoderPref = "w384-48k";
+        if (!Arrays.asList(decoderKeys).contains(decoderPref)) decoderPref = "original";
+        prefs.edit().putString("decoder", decoderPref).apply();
+        int decoderIndex = Arrays.asList(decoderKeys).indexOf(decoderPref);
+        decoder.setSelection(decoderIndex >= 0 ? decoderIndex : 0);
+        decoder.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,
+                    View view, int position, long id) {
+                prefs.edit().putString("decoder", decoderKeys[position]).apply();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
+        addTo(settingsPage, decoder, 2);
+        showDetailLog = new Switch(this);
+        showDetailLog.setText("生成時間の詳細を表示");
+        showDetailLog.setTextSize(15);
+        showDetailLog.setTextColor(INK);
+        showDetailLog.setChecked(prefs.getBoolean("show_detail_log", false));
+        showDetailLog.setOnCheckedChangeListener((view, checked) ->
+                prefs.edit().putBoolean("show_detail_log", checked).apply());
+        addTo(settingsPage, showDetailLog, 12);
     }
 
     private void toggleRecording() {
@@ -539,7 +636,7 @@ public final class MainActivity extends Activity {
             recordStatus.setText("先に録音してください");
             return;
         }
-        if (model().length() != MODEL_BYTES) {
+        if (model().length() != modelBytes()) {
             recordStatus.setText("先にモデルを取り込んでください");
             return;
         }
@@ -591,17 +688,43 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private String modelSizeText() {
+        return String.format(Locale.JAPAN, "約%.2f GB", modelBytes() / 1000000000.0);
+    }
+
     private void updateModelStatus() {
-        boolean ready = model().length() == MODEL_BYTES;
+        boolean ready = model().length() == modelBytes();
         if (modelStatus != null) {
             modelStatus.setText(ready
-                    ? "取り込み済み: " + MODEL
-                    : "未取り込み（約1.65 GBの Irodori Q8_0 モデル）");
+                    ? "取り込み済み: " + modelName()
+                    : "未取り込み（" + MODEL_NAMES[modelIndex()] + "、"
+                            + modelSizeText() + "）");
         }
         if (modelShortcut != null) {
             modelShortcut.setVisibility(ready ? View.GONE : View.VISIBLE);
             modelShortcut.setText("モデルが未登録です。タップして登録してください\n"
-                    + "最新モデル: https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF");
+                    + MODEL_NAMES[modelIndex()] + "（" + modelSizeText() + "）");
+        }
+        if (speak != null) speak.setEnabled(ready && !busy);
+        if (status != null && !busy) {
+            status.setText(ready ? "読み上げできます"
+                    : "設定ページで" + MODEL_NAMES[modelIndex()] + "モデル（"
+                            + modelSizeText() + "）を登録してください");
+        }
+        if (decoder != null) {
+            decoder.setEnabled(modelIsPdd());
+            decoder.setAlpha(modelIsPdd() ? 1.0f : 0.4f);
+        }
+        if (stepsBar != null && stepsDefault != null) {
+            boolean pdd = modelIsPdd();
+            stepsDefault.setEnabled(!pdd);
+            stepsDefault.setAlpha(pdd ? 0.4f : 1.0f);
+            if (pdd) {
+                stepsBar.setEnabled(false);
+                stepsBar.setAlpha(0.4f);
+            } else {
+                applySliderLock(stepsBar, 8, stepsDefault.isChecked());
+            }
         }
     }
 
@@ -612,8 +735,8 @@ public final class MainActivity extends Activity {
             int percent = total > 0 ? (int) (done * 100 / total) : 0;
             modelProgress.setProgress(percent);
             modelStatus.setText(String.format(Locale.JAPAN,
-                    "モデルをコピー中… %d%%（%.0f / %.0f MB）",
-                    percent, done / 1048576.0, total / 1048576.0));
+                    "モデルを取り込み中… %d%%（%.0f / %.0f MB）",
+                    percent, done / 1000000.0, total / 1000000.0));
         });
     }
 
@@ -623,11 +746,11 @@ public final class MainActivity extends Activity {
             settingsStatus.setText("https:// で始まるモデルURLを入力してください");
             return;
         }
-        prefs.edit().putString("model_url", url).apply();
+        prefs.edit().putString("model_url_" + modelIndex(), url).apply();
         downloadModel.setEnabled(false);
         importModel.setEnabled(false);
         executor.execute(() -> {
-            File temporary = new File(getFilesDir(), MODEL + ".part");
+            File temporary = new File(getFilesDir(), modelName() + ".part");
             try {
                 java.net.HttpURLConnection connection =
                         (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
@@ -644,10 +767,10 @@ public final class MainActivity extends Activity {
                     for (int count; (count = source.read(buffer)) != -1;) {
                         if (closed) throw new InterruptedIOException();
                         size += count;
-                        if (size > MODEL_BYTES) throw new IOException("モデルのサイズが一致しません");
+                        if (size > modelBytes()) throw new IOException("モデルのサイズが一致しません");
                         digest.update(buffer, 0, count);
                         destination.write(buffer, 0, count);
-                        showModelProgress(size, MODEL_BYTES);
+                        showModelProgress(size, modelBytes());
                     }
                 }
                 verifyAndInstallModel(temporary, size, digest);
@@ -673,7 +796,7 @@ public final class MainActivity extends Activity {
             hash.append(Character.forDigit((b & 0xff) >> 4, 16));
             hash.append(Character.forDigit(b & 0xf, 16));
         }
-        if (size != MODEL_BYTES || !MODEL_SHA256.contentEquals(hash)) {
+        if (size != modelBytes() || !modelSha256().contentEquals(hash)) {
             throw new IOException("指定の Irodori Q8_0 モデルではありません");
         }
         if (!temporary.renameTo(model())) throw new IOException("モデルを保存できません");
@@ -782,7 +905,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private File model() { return new File(getFilesDir(), MODEL); }
+    private File model() { return new File(getFilesDir(), modelName()); }
 
     private File voicesDir() {
         File dir = new File(getFilesDir(), "voices");
@@ -1023,10 +1146,10 @@ public final class MainActivity extends Activity {
         if (request != 1 || data.getData() == null) return;
         importModel.setEnabled(false);
         downloadModel.setEnabled(false);
-        settingsStatus.setText("モデルをコピー中…");
-        showModelProgress(0, MODEL_BYTES);
+        settingsStatus.setText("モデルを取り込み中…");
+        showModelProgress(0, modelBytes());
         executor.execute(() -> {
-            File temporary = new File(getFilesDir(), MODEL + ".part");
+            File temporary = new File(getFilesDir(), modelName() + ".part");
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long size = 0;
@@ -1037,10 +1160,10 @@ public final class MainActivity extends Activity {
                     for (int count; (count = source.read(buffer)) != -1;) {
                         if (closed) throw new InterruptedIOException();
                         size += count;
-                        if (size > MODEL_BYTES) throw new IOException("モデルのサイズが一致しません");
+                        if (size > modelBytes()) throw new IOException("モデルのサイズが一致しません");
                         digest.update(buffer, 0, count);
                         destination.write(buffer, 0, count);
-                        showModelProgress(size, MODEL_BYTES);
+                        showModelProgress(size, modelBytes());
                     }
                 }
                 verifyAndInstallModel(temporary, size, digest);
@@ -1060,6 +1183,7 @@ public final class MainActivity extends Activity {
     }
 
     private void warmUp() {
+        busy = true;
         speak.setEnabled(false);
         status.setText("モデルを読み込み中…");
         executor.execute(() -> {
@@ -1067,6 +1191,7 @@ public final class MainActivity extends Activity {
                 connect();
                 runOnUiThread(() -> {
                     if (closed) return;
+                    busy = false;
                     speak.setEnabled(true);
                     status.setText("読み上げできます");
                 });
@@ -1200,6 +1325,7 @@ public final class MainActivity extends Activity {
         boolean keepTailValue = keepTail.isChecked();
         releasePlayer();
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(), 0);
+        busy = true;
         speak.setEnabled(false);
         status.setText("音声を生成中…");
         timing.setText("生成時間  —\n音声の長さ  —");
@@ -1212,7 +1338,8 @@ public final class MainActivity extends Activity {
                         .put("language", languageText).put("keep_tail", keepTailValue);
                 if (!instructionText.isEmpty()) request.put("instructions", instructionText);
                 if (useSeed) request.put("seed", seedValueInt);
-                if (useSteps) request.put("steps", stepsValueInt);
+                if (useSteps && !modelIsPdd()) request.put("steps", stepsValueInt);
+                if (modelIsPdd()) request.put("codec_decoder", prefs.getString("decoder", "original"));
                 if (useSpeed) request.put("speed", speedValueDouble);
                 if (useDuration) request.put("duration_scale", durationValueDouble);
                 long start = SystemClock.elapsedRealtime();
@@ -1223,6 +1350,7 @@ public final class MainActivity extends Activity {
                 File wav = new File(getCacheDir(), "speech.wav");
                 int samples;
                 double seconds;
+                String stageLog = "";
                 try (RandomAccessFile output = new RandomAccessFile(wav, "rw")) {
                     output.setLength(0);
                     output.seek(44);
@@ -1235,6 +1363,7 @@ public final class MainActivity extends Activity {
                         } else if ("end".equals(type)) {
                             seconds = (SystemClock.elapsedRealtime() - start) / 1000.0;
                             samples = message.getInt("samples");
+                            stageLog = stageLog(message);
                             if (samples <= 0 || output.length() != 44L + samples * 2L) {
                                 throw new IOException("音声データが不完全です");
                             }
@@ -1246,7 +1375,8 @@ public final class MainActivity extends Activity {
                     }
                 }
                 double duration = (double) samples / sampleRate;
-                runOnUiThread(() -> play(wav, seconds, duration));
+                String log = stageLog;
+                runOnUiThread(() -> play(wav, seconds, duration, log));
             } catch (Exception error) {
                 reportError(error);
             }
@@ -1271,14 +1401,36 @@ public final class MainActivity extends Activity {
         android.util.Log.e("Irodori", "Synthesis failed", error);
         runOnUiThread(() -> {
             if (closed) return;
-            speak.setEnabled(true);
+            busy = false;
+            speak.setEnabled(model().length() == modelBytes());
             status.setText("処理に失敗しました。 " + error.getMessage());
         });
     }
 
-    private void play(File wav, double seconds, double duration) {
+    private String stageLog(JSONObject message) {
+        try {
+            JSONObject stages = message.getJSONObject("stages");
+            StringBuilder out = new StringBuilder();
+            String[][] names = {{"text", "テキスト"}, {"duration", "長さ予測"},
+                    {"prepare", "準備"}, {"sampling", "サンプリング"}, {"codec", "デコード"}};
+            for (String[] name : names) {
+                org.json.JSONArray values = stages.getJSONArray(name[0]);
+                out.append(String.format(Locale.JAPAN, "%s %.2f秒 (%.1f GMAC)\n",
+                        name[1], values.getDouble(0), values.getDouble(1) / 1e9));
+            }
+            return out.toString().trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private void play(File wav, double seconds, double duration, String stageLog) {
         if (closed) return;
-        timing.setText(String.format(Locale.JAPAN, "生成時間  %.2f 秒\n音声の長さ  %.2f 秒", seconds, duration));
+        String text = String.format(Locale.JAPAN, "生成時間  %.2f 秒\n音声の長さ  %.2f 秒", seconds, duration);
+        if (prefs.getBoolean("show_detail_log", false) && !stageLog.isEmpty()) {
+            text += "\n" + stageLog;
+        }
+        timing.setText(text);
         try {
             player = new MediaPlayer();
             player.setAudioAttributes(new AudioAttributes.Builder()
@@ -1290,6 +1442,7 @@ public final class MainActivity extends Activity {
             player.setOnPreparedListener(media -> {
                 status.setText("再生中");
                 stop.setEnabled(true);
+                busy = false;
                 speak.setEnabled(true);
                 media.start();
             });
@@ -1306,7 +1459,8 @@ public final class MainActivity extends Activity {
 
     private void finishPlayback(String message) {
         releasePlayer();
-        speak.setEnabled(true);
+        busy = false;
+        speak.setEnabled(model().length() == modelBytes());
         status.setText(message);
     }
 
