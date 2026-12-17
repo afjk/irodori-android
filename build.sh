@@ -36,7 +36,7 @@ if [ ! -d "$source" ]; then
     git -C build/upstream archive --output="$stage/upstream.tar" "$revision"
     mkdir "$stage/source"
     tar -xf "$stage/upstream.tar" -C "$stage/source"
-    GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/source" apply \
+    GIT_CEILING_DIRECTORIES="$stage" git -C "$stage/source" apply --allow-empty \
         --whitespace=error "$root/native/android.patch"
     test -f "$stage/source/src/kernels/neon.cpp"
     mv "$stage/source" "$source"
